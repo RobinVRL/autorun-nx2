@@ -1,0 +1,25 @@
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -130,15 +130,22 @@
+   FillSpecialRegs(TMP1, TMP2, {.SetFIZ = false, .SetPredRegs = true});
+ 
++#ifdef FEX_HORIZON
++  // Native reentry need not have a matching translated call-ret entry.
++  // Resolve RIP through the normal dispatcher instead of speculating on
++  // a cached host return target before the first guest block is compiled.
++  (void)b(&LoopTop);
++#else
+   // As ARM64EC uses this as an entrypoint for both guest calls and host returns, opportunistically try to return
+   // using the call-ret stack to avoid unbalancing it.
+   ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, REG_CALLRET_SP);
+   // EC_CALL_CHECKER_PC_REG is REG_PF which isn't touched by any of the above
+   sub(ARMEmitter::Size::i64Bit, TMP1, EC_CALL_CHECKER_PC_REG, TMP1);
+   (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &LoopTop);
+ 
+   // If the entry at the TOS is for the target address, pop it and return to the JIT code
+   add(ARMEmitter::Size::i64Bit, REG_CALLRET_SP, REG_CALLRET_SP, 0x10);
+   ret(TMP2);
++#endif
+ 
+   // Enter JIT
+ #endif

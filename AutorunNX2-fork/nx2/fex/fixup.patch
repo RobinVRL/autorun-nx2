@@ -1,0 +1,73 @@
+diff --git a/CodeEmitter/CodeEmitter/Emitter.h b/CodeEmitter/CodeEmitter/Emitter.h
+--- a/CodeEmitter/CodeEmitter/Emitter.h
++++ b/CodeEmitter/CodeEmitter/Emitter.h
+@@ -669,7 +669,7 @@ public:
+       }
+       uint32_t InstMask = 0b11 << 29 | 0b1111'1111'1111'1111'111 << 5;
+       uint32_t Offset = static_cast<uint32_t>(Imm) & 0x3F'FFFF;
+-      uint32_t Inst = *Instruction & ~InstMask;
++      uint32_t Inst = *WritableAddress(Instruction) & ~InstMask;
+       Inst |= (Offset & 0b11) << 29;
+       Inst |= (Offset >> 2) << 5;
+       *WritableAddress(Instruction) = Inst;
+@@ -687,7 +687,7 @@ public:
+       Imm >>= 12;
+       uint32_t InstMask = 0b11 << 29 | 0b1111'1111'1111'1111'111 << 5;
+       uint32_t Offset = static_cast<uint32_t>(Imm) & 0x3F'FFFF;
+-      uint32_t Inst = *Instruction & ~InstMask;
++      uint32_t Inst = *WritableAddress(Instruction) & ~InstMask;
+       Inst |= (Offset & 0b11) << 29;
+       Inst |= (Offset >> 2) << 5;
+       *WritableAddress(Instruction) = Inst;
+@@ -703,7 +703,7 @@ public:
+       Imm >>= 2;
+       uint32_t InstMask = 0x3FF'FFFF;
+       uint32_t Offset = static_cast<uint32_t>(Imm) & InstMask;
+-      uint32_t Inst = *Instruction & ~InstMask;
++      uint32_t Inst = *WritableAddress(Instruction) & ~InstMask;
+       Inst |= Offset;
+       *WritableAddress(Instruction) = Inst;
+ 
+@@ -719,7 +719,7 @@ public:
+       Imm >>= 2;
+       uint32_t InstMask = 0x3FFF;
+       uint32_t Offset = static_cast<uint32_t>(Imm) & InstMask;
+-      uint32_t Inst = *Instruction & ~(InstMask << 5);
++      uint32_t Inst = *WritableAddress(Instruction) & ~(InstMask << 5);
+       Inst |= Offset << 5;
+       *WritableAddress(Instruction) = Inst;
+ 
+@@ -736,7 +736,7 @@ public:
+       Imm >>= 2;
+       uint32_t InstMask = 0x7'FFFF;
+       uint32_t Offset = static_cast<uint32_t>(Imm) & InstMask;
+-      uint32_t Inst = *Instruction & ~(InstMask << 5);
++      uint32_t Inst = *WritableAddress(Instruction) & ~(InstMask << 5);
+       Inst |= Offset << 5;
+       *WritableAddress(Instruction) = Inst;
+       break;
+@@ -753,7 +753,7 @@ public:
+ 
+       // We encoded the destination register in to the first instruction space.
+       // Read it back.
+-      ARMEmitter::Register DestReg(Instructions[0]);
++      ARMEmitter::Register DestReg(WritableAddress(Instructions)[0]);
+ 
+       if (IsADRRange(ImmInstThree)) {
+         // If within ADR range from the third instruction, then we can emit NOP+NOP+ADR
+diff --git a/Source/Windows/CMakeLists.txt b/Source/Windows/CMakeLists.txt
+--- a/Source/Windows/CMakeLists.txt
++++ b/Source/Windows/CMakeLists.txt
+@@ -20,6 +20,12 @@ execute_process(COMMAND ${CMAKE_CXX_COMPILER} ${CXX_FLAGS_LIST} -print-libgcc-file-nam
+   OUTPUT_VARIABLE LIBGCC_PATH
+   OUTPUT_STRIP_TRAILING_WHITESPACE)
+ 
++if (CMAKE_HOST_SYSTEM_NAME MATCHES "MSYS|CYGWIN")
++  execute_process(COMMAND cygpath -u "${LIBGCC_PATH}"
++    OUTPUT_VARIABLE LIBGCC_PATH OUTPUT_STRIP_TRAILING_WHITESPACE
++    COMMAND_ERROR_IS_FATAL ANY)
++endif()
++
+ build_implib(ntdll)
+ build_implib(wow64)
+ 

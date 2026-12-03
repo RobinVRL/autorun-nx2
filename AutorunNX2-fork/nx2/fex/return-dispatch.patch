@@ -1,0 +1,36 @@
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -62,6 +62,9 @@
+ #include <winternl.h>
+ #include <winnt.h>
+ #include <wine/debug.h>
++#ifdef FEX_HORIZON
++#include "unixlib.h"
++#endif
+ 
+ namespace Exception {
+ class ECSyscallHandler;
+@@ -72,6 +75,7 @@
+ 
+ extern void* ExitFunctionEC;
+ extern void* CheckCall;
++extern char RetToEntryThunk;
+ extern void* ExitFunctionSuspendPoint;
+ extern void* ExitFunctionSuspendResumePoint;
+ 
+@@ -1100,6 +1104,14 @@ NTSTATUS ThreadInit() {
+   CPUArea.Area->SuspendDoorbell = reinterpret_cast<ULONG*>(&Thread->CurrentFrame->SuspendDoorbell);
+ #ifdef FEX_HORIZON
+-  FEXCore::Allocator::HorizonTrace(NX2_TRACE_THREAD_END);
++  // The native syscall return path otherwise knows only Box64's return thunk.
++  // Negotiate the appended entry before using it against an older runtime.
++  wine_nx_fex_query ReturnSupport {NX2_FEX_RETURN_QUERY_VERSION, sizeof(wine_nx_fex_query)};
++  if (FEX::Windows::UnixLib::Call(static_cast<FEXUnixLibFunctions>(WINE_NX_FEX_QUERY), &ReturnSupport))
++    return STATUS_REVISION_MISMATCH;
++  nx2_fex_return_dispatcher ReturnDispatcher {reinterpret_cast<uintptr_t>(&RetToEntryThunk)};
++  if (FEX::Windows::UnixLib::Call(static_cast<FEXUnixLibFunctions>(NX2_FEX_REGISTER_RETURN_CALL), &ReturnDispatcher))
++    return STATUS_DLL_INIT_FAILED;
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_THREAD_END);
+ #endif
+   return STATUS_SUCCESS;
+ }

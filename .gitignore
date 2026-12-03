@@ -1,0 +1,9 @@
+/build/
+/switch/
+/nx2/build/
+/nx2/switch/
+**/__pycache__/
+*.pyc
+*.log
+*.zip
+nx2/deps/kaihen-20261128.1/ro/build-worker1/

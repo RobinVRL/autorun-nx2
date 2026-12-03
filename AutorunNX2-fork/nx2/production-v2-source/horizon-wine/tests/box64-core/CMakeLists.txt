@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.18)
+project(wine_nx_box64_execution C ASM)
+get_filename_component(probe "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+include("${probe}/cmake/Box64Core.cmake")
+wine_nx_add_box64_core(box64-core)
+add_executable(box64-execution ../box64_execution.c
+    "${probe}/source/wow64_box64_bridge.c" "${probe}/source/wow64_box64_engine.c")
+target_compile_definitions(box64-execution PRIVATE __WINESRC__ _WIN64)
+target_include_directories(box64-execution PRIVATE "${probe}/../include" "${probe}/source")
+target_compile_options(box64-execution PRIVATE -Wall -Wextra -Werror -ffunction-sections -fdata-sections)
+target_link_options(box64-execution PRIVATE -Wl,--gc-sections)
+target_link_libraries(box64-execution PRIVATE box64-core m)
+
+# The same i386 tests through Box64's ARM64 dynarec, with split code mappings.
+wine_nx_add_box64_core(box64-core-dynarec DYNAREC)
+add_executable(box64-execution-dynarec ../box64_execution.c
+    "${probe}/source/wow64_box64_bridge.c" "${probe}/source/wow64_box64_engine.c"
+    "${probe}/source/wow64_box64_dynarec.c")
+target_compile_definitions(box64-execution-dynarec PRIVATE __WINESRC__ _WIN64)
+target_include_directories(box64-execution-dynarec PRIVATE "${probe}/../include" "${probe}/source"
+    "${probe}/../dlls/ntdll/unix")  # horizon_code_memory.h, whose functions this build does not link
+target_compile_options(box64-execution-dynarec PRIVATE -Wall -Wextra -Werror -ffunction-sections -fdata-sections)
+target_link_options(box64-execution-dynarec PRIVATE -Wl,--gc-sections)
+target_link_libraries(box64-execution-dynarec PRIVATE box64-core-dynarec m)
+if(CMAKE_SYSTEM_NAME STREQUAL "Generic")
+    find_program(ELF2NRO elf2nro HINTS "$ENV{DEVKITPRO}/tools/bin" REQUIRED)
+    foreach(execution_target box64-execution box64-execution-dynarec)
+        target_link_libraries(${execution_target} PRIVATE nx)
+        set_target_properties(${execution_target} PROPERTIES SUFFIX ".elf")
+        add_custom_command(TARGET ${execution_target} POST_BUILD
+            COMMAND "${ELF2NRO}" "$<TARGET_FILE:${execution_target}>"
+                "${CMAKE_CURRENT_BINARY_DIR}/${execution_target}.nro")
+    endforeach()
+else()
+    target_link_libraries(box64-execution PRIVATE pthread)
+    target_link_libraries(box64-execution-dynarec PRIVATE pthread)
+
+    foreach(suffix "" "-dynarec")
+        set(amd64_target "box64-amd64-execution${suffix}")
+        add_executable(${amd64_target} ../box64_amd64_execution.c
+            "${probe}/source/wow64_box64_engine.c")
+        target_compile_definitions(${amd64_target} PRIVATE __WINESRC__ _WIN64)
+        target_include_directories(${amd64_target} PRIVATE "${probe}/../include" "${probe}/source")
+        target_compile_options(${amd64_target} PRIVATE -Wall -Wextra -Werror -ffunction-sections -fdata-sections)
+        target_link_options(${amd64_target} PRIVATE -Wl,--gc-sections)
+        target_link_libraries(${amd64_target} PRIVATE "box64-core${suffix}" m pthread)
+    endforeach()
+    target_sources(box64-amd64-execution-dynarec PRIVATE "${probe}/source/wow64_box64_dynarec.c")
+endif()
+if(NOT CMAKE_CROSSCOMPILING)
+    enable_testing()
+    add_test(NAME box64-execution COMMAND box64-execution)
+    set_tests_properties(box64-execution PROPERTIES TIMEOUT 15)
+    add_test(NAME box64-execution-dynarec COMMAND box64-execution-dynarec)
+    set_tests_properties(box64-execution-dynarec PROPERTIES TIMEOUT 15)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
+        add_test(NAME box64-amd64-execution COMMAND box64-amd64-execution)
+        set_tests_properties(box64-amd64-execution PROPERTIES TIMEOUT 15)
+        add_test(NAME box64-amd64-execution-dynarec COMMAND box64-amd64-execution-dynarec)
+        set_tests_properties(box64-amd64-execution-dynarec PROPERTIES TIMEOUT 15)
+    endif()
+endif()

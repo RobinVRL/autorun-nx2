@@ -1,0 +1,301 @@
+diff --git a/libkaihen/include/kaihen/protocol.h b/libkaihen/include/kaihen/protocol.h
+index 7244020..65215be 100644
+--- a/libkaihen/include/kaihen/protocol.h
++++ b/libkaihen/include/kaihen/protocol.h
+@@ -45,6 +45,11 @@ typedef enum {
+     /// Publishes several ranges in one request. Input: destination and range
+     /// count; send buffers contain KaihenJitRange[] and concatenated bytes.
+     KaihenRoCommand_PublishJitRanges = 65015,
++    /// Maps the caller's own RW heap backing at a fixed guest address as RW data.
++    /// The source is inaccessible until UnmapGuestData restores it.
++    KaihenRoCommand_MapGuestData = 65017,
++    KaihenRoCommand_UnmapGuestData = 65018,
++    KaihenRoCommand_ProtectGuestData = 65019,
+ } KaihenRoCommand;
+ 
+ /// A byte range within a JIT mapping. Payload bytes follow range order.
+diff --git a/ro/source/session.cpp b/ro/source/session.cpp
+index 384826c..d1213ef 100644
+--- a/ro/source/session.cpp
++++ b/ro/source/session.cpp
+@@ -326,6 +326,86 @@ Result releaseJitCode(RoSession* s, CommandReply* reply) {
+     return last_failure;
+ }
+ 
++// Fixed low guest data. RO already owns the client's process handle and the
++// code-memory SVCs; the game-role NRO has neither. Keep these mappings separate
++// from executable JIT records so one command cannot unmap the other kind.
++Result mapGuestData(RoSession* s, u64 destination, u64 source, u64 size) {
++    if (!isPageRange(destination, size) || !isPageRange(source, size) ||
++        destination < 0x200000 || destination >= 0x100000000ull ||
++        size > 0x100000000ull - destination)
++        return RoResult_BadRequest;
++
++    RoGuestDataMapping* slot = nullptr;
++    for (RoGuestDataMapping& entry : s->guest_data) {
++        if (!entry.size && !slot) slot = &entry;
++        if (entry.size && destination < entry.destination + entry.size &&
++            entry.destination < destination + size)
++            return RoResult_AlreadyLoaded;
++    }
++    if (!slot) return RoResult_OutOfAddressSpace;
++
++    // Only the caller's plain RW heap may be lent. Check every covering
++    // memory region, not just the first page of a possibly large request.
++    for (u64 cursor = source; cursor < source + size;) {
++        MemoryInfo info = {};
++        u32 page = 0;
++        const Result rc = svcQueryProcessMemory(&info, &page, s->process_handle, cursor);
++        if (R_FAILED(rc)) return rc;
++        if (info.type != MemType_Heap || info.perm != Perm_Rw || info.attr ||
++            info.ipc_refcount || info.device_refcount || !info.size ||
++            info.addr > cursor || info.addr > UINT64_MAX - info.size ||
++            info.addr + info.size <= cursor)
++            return RoResult_InvalidAddress;
++        cursor = info.addr + info.size < source + size ? info.addr + info.size : source + size;
++    }
++    MemoryInfo target = {};
++    u32 page = 0;
++    Result rc = svcQueryProcessMemory(&target, &page, s->process_handle, destination);
++    if (R_FAILED(rc)) return rc;
++    if (target.type != MemType_Unmapped || target.addr > destination ||
++        !target.size || target.addr > UINT64_MAX - target.size ||
++        size > target.addr + target.size - destination)
++        return RoResult_InvalidAddress;
++
++    rc = svcMapProcessCodeMemory(s->process_handle, destination, source, size);
++    if (R_FAILED(rc)) return rc;
++    *slot = RoGuestDataMapping{destination, source, size};
++    rc = svcSetProcessMemoryPermission(s->process_handle, destination, size, Perm_Rw);
++    if (R_FAILED(rc)) {
++        // Preserve ownership if rollback fails: the source is still lent.
++        const Result undo = svcUnmapProcessCodeMemory(s->process_handle, destination, source, size);
++        if (R_SUCCEEDED(undo)) *slot = RoGuestDataMapping{};
++        return R_FAILED(undo) ? undo : rc;
++    }
++    return 0;
++}
++
++Result unmapGuestData(RoSession* s, u64 destination, u64 source, u64 size) {
++    for (RoGuestDataMapping& entry : s->guest_data) {
++        if (entry.size != size || entry.destination != destination || entry.source != source)
++            continue;
++        const Result rc = svcUnmapProcessCodeMemory(s->process_handle, destination, source, size);
++        if (R_SUCCEEDED(rc)) entry = RoGuestDataMapping{};
++        return rc;
++    }
++    return RoResult_BadRequest;
++}
++
++Result protectGuestData(RoSession* s, u64 destination, u64 size, u64 permission) {
++    if (!isPageRange(destination, size) ||
++        (permission != Perm_None && permission != Perm_R && permission != Perm_Rw))
++        return RoResult_BadRequest;
++    for (RoGuestDataMapping& entry : s->guest_data) {
++        if (!entry.size || destination < entry.destination ||
++            destination - entry.destination > entry.size ||
++            size > entry.size - (destination - entry.destination))
++            continue;
++        return svcSetProcessMemoryPermission(s->process_handle, destination, size,
++                                             static_cast<u32>(permission));
++    }
++    return RoResult_BadRequest;
++}
++
+ //-----------------------------------------------------------------------------
+ // Dispatch
+ //-----------------------------------------------------------------------------
+@@ -356,6 +436,12 @@ Result runClientCommand(RoSession* s, const RoRequest& request, CommandReply* re
+         return publishJitAlias(s, args[0], args[1], args[2], request);
+     case RoCmd_PublishJitRanges:
+         return publishJitRanges(s, args[0], args[1], request);
++    case RoCmd_MapGuestData:
++        return mapGuestData(s, args[0], args[1], args[2]);
++    case RoCmd_UnmapGuestData:
++        return unmapGuestData(s, args[0], args[1], args[2]);
++    case RoCmd_ProtectGuestData:
++        return protectGuestData(s, args[0], args[1], args[2]);
+     default:
+         return RoResult_BadRequest;
+     }
+@@ -427,6 +513,13 @@ Result roSessionClose(RoSession* s) {
+                 last_failure = rc;
+         }
+     }
++    for (RoGuestDataMapping& entry : s->guest_data) {
++        if (!entry.size) continue;
++        const Result rc = svcUnmapProcessCodeMemory(s->process_handle, entry.destination,
++                                                     entry.source, entry.size);
++        if (R_FAILED(rc)) last_failure = rc;
++        else entry = RoGuestDataMapping{};
++    }
+     if (R_FAILED(last_failure)) {
+         g_ro_diagnostics.cleanup_failures++;
+         g_ro_diagnostics.last_cleanup_result = last_failure;
+@@ -449,6 +542,8 @@ Result roSessionClose(RoSession* s) {
+     }
+     for (RoJitMapping& entry : s->jit)
+         entry = RoJitMapping{};
++    for (RoGuestDataMapping& entry : s->guest_data)
++        entry = RoGuestDataMapping{};
+     return last_failure;
+ }
+ 
+diff --git a/ro/source/session.h b/ro/source/session.h
+index ada4b62..76dff5d 100644
+--- a/ro/source/session.h
++++ b/ro/source/session.h
+@@ -10,6 +10,7 @@
+ constexpr u32 RoMaxNrr = 8;
+ constexpr u32 RoMaxNro = 8;
+ constexpr u32 RoMaxJit = 512;
++constexpr u32 RoMaxGuestData = 512;
+ 
+ /// What RO has mapped for a loaded image, in RoLoadedImage::mapped.
+ enum RoImageState : u32 {
+@@ -47,6 +48,13 @@ struct RoJitMapping {
+     void* alias; ///< RO's writable view of destination, when the client asked for one.
+ };
+ 
++/// Fixed guest data mapping owned by this ldr:ro client session.
++struct RoGuestDataMapping {
++    u64 destination;
++    u64 source;
++    u64 size; ///< Zero for a free entry.
++};
++
+ /// One ldr:ro client context.
+ struct RoSession {
+     u32 port_index;
+@@ -56,6 +64,7 @@ struct RoSession {
+     u64 nrr_size[RoMaxNrr];
+     RoLoadedImage nro[RoMaxNro];
+     RoJitMapping jit[RoMaxJit];
++    RoGuestDataMapping guest_data[RoMaxGuestData];
+ };
+ 
+ /**
+diff --git a/ro/source/wire.cpp b/ro/source/wire.cpp
+index e9591ef..c7f55e5 100644
+--- a/ro/source/wire.cpp
++++ b/ro/source/wire.cpp
+@@ -38,6 +38,9 @@ bool getCommandShape(u32 cmd_id, CommandShape* out) {
+         return true;
+     case RoCmd_MapJitCode:
+     case RoCmd_UnmapJitCode:
++    case RoCmd_MapGuestData:
++    case RoCmd_UnmapGuestData:
++    case RoCmd_ProtectGuestData:
+         *out = {32, 0, 0};
+         return true;
+     case RoCmd_PublishJitAlias:
+diff --git a/ro/source/wire.h b/ro/source/wire.h
+index 082a3d9..ee1decc 100644
+--- a/ro/source/wire.h
++++ b/ro/source/wire.h
+@@ -24,6 +24,9 @@ enum RoCmd : u32 {
+     RoCmd_MapJitAlias = KaihenRoCommand_MapJitAlias,
+     RoCmd_PublishJitAlias = KaihenRoCommand_PublishJitAlias,
+     RoCmd_PublishJitRanges = KaihenRoCommand_PublishJitRanges,
++    RoCmd_MapGuestData = KaihenRoCommand_MapGuestData,
++    RoCmd_UnmapGuestData = KaihenRoCommand_UnmapGuestData,
++    RoCmd_ProtectGuestData = KaihenRoCommand_ProtectGuestData,
+ };
+ 
+ /// A decoded ldr:ro request.
+diff --git a/ro/tests/session_test.cpp b/ro/tests/session_test.cpp
+index 874dd9e..af6d979 100644
+--- a/ro/tests/session_test.cpp
++++ b/ro/tests/session_test.cpp
+@@ -16,6 +16,7 @@ static u32 g_closeCount;
+ static u32 g_mapCount, g_unmapCount;
+ static Result g_mapResult;
+ static u32 g_jitMapCount, g_jitUnmapCount;
++static u32 g_dataMapCount, g_dataUnmapCount;
+ static u32 g_aliasMapCount, g_aliasUnmapCount, g_aliasFlushCount;
+ static Result g_aliasUnmapResult;
+ alignas(4096) static u8 g_aliasMemory[0x4000];
+@@ -44,6 +45,11 @@ Result svcGetProcessId(u64* pid, Handle handle) {
+ }
+ 
+ Result svcMapProcessCodeMemory(Handle process, u64 destination, u64 source, u64 size) {
++    if (destination == 0x7ffe0000) {
++        assert(process == 42 && source == 0x22222000 && size == 0x1000);
++        g_dataMapCount++;
++        return 0;
++    }
+     assert(process == 42 && destination >= 0x56789000 &&
+            destination < 0x56789000 + RoMaxJit * 0x2000ULL &&
+            (destination - 0x56789000) % 0x2000 == 0 &&
+@@ -53,6 +59,11 @@ Result svcMapProcessCodeMemory(Handle process, u64 destination, u64 source, u64
+ }
+ 
+ Result svcSetProcessMemoryPermission(Handle process, u64 destination, u64 size, u32 permission) {
++    if (destination == 0x7ffe0000) {
++        assert(process == 42 && size == 0x1000 &&
++               (permission == Perm_Rw || permission == Perm_R));
++        return 0;
++    }
+     assert(process == 42 && destination >= 0x56789000 &&
+            destination < 0x56789000 + RoMaxJit * 0x2000ULL &&
+            (destination - 0x56789000) % 0x2000 == 0 &&
+@@ -61,6 +72,11 @@ Result svcSetProcessMemoryPermission(Handle process, u64 destination, u64 size,
+ }
+ 
+ Result svcUnmapProcessCodeMemory(Handle process, u64 destination, u64 source, u64 size) {
++    if (destination == 0x7ffe0000) {
++        assert(process == 42 && source == 0x22222000 && size == 0x1000);
++        g_dataUnmapCount++;
++        return 0;
++    }
+     assert(process == 42 && destination >= 0x56789000 &&
+            destination < 0x56789000 + RoMaxJit * 0x2000ULL &&
+            (destination - 0x56789000) % 0x2000 == 0 &&
+@@ -96,6 +112,23 @@ Result svcQueryMemory(MemoryInfo* info, u32* page, u64 address) {
+     *page = 0;
+     return 0;
+ }
++Result svcQueryProcessMemory(MemoryInfo* info, u32* page, Handle process, u64 address) {
++    assert(process == 42);
++    memset(info, 0, sizeof(*info));
++    *page = 0;
++    if (address == 0x22222000) {
++        info->addr = address;
++        info->size = 0x1000;
++        info->type = MemType_Heap;
++        info->perm = Perm_Rw;
++    } else {
++        assert(address == 0x7ffe0000);
++        info->addr = address;
++        info->size = 0x1000;
++        info->type = MemType_Unmapped;
++    }
++    return 0;
++}
+ extern "C" void armDCacheFlush(void* address, size_t size) {
+     assert((address == g_aliasMemory || address == g_aliasMemory + 8) &&
+            size == sizeof(u32));
+@@ -180,6 +213,23 @@ int main(void) {
+     assert(words[6] == RoResult_InvalidNro && words[1] == 8 && words[8] == 0);
+     assert(g_mapCount == 2 && sessions[0].nro[0].mapped == 0);
+ 
++    // RO can lend only the caller's checked heap into a tracked low guest page.
++    jitRequest(words, RoCmd_MapGuestData, 0x7ffe0000, 0x22222000, 0x1000);
++    roDispatch(sessions, 2, 0, words);
++    assert(words[6] == 0 && g_dataMapCount == 1 && sessions[0].guest_data[0].size == 0x1000);
++    jitRequest(words, RoCmd_MapGuestData, 0x7ffe0000, 0x22222000, 0x1000);
++    roDispatch(sessions, 2, 0, words);
++    assert(words[6] == RoResult_AlreadyLoaded && g_dataMapCount == 1);
++    jitRequest(words, RoCmd_ProtectGuestData, 0x7ffe0000, 0x1000, Perm_R);
++    roDispatch(sessions, 2, 0, words);
++    assert(words[6] == 0);
++    jitRequest(words, RoCmd_UnmapGuestData, 0x7ffe0000, 0x22223000, 0x1000);
++    roDispatch(sessions, 2, 0, words);
++    assert(words[6] == RoResult_BadRequest && g_dataUnmapCount == 0);
++    jitRequest(words, RoCmd_UnmapGuestData, 0x7ffe0000, 0x22222000, 0x1000);
++    roDispatch(sessions, 2, 0, words);
++    assert(words[6] == 0 && g_dataUnmapCount == 1 && sessions[0].guest_data[0].size == 0);
++
+     // An unaligned range is rejected before any system call.
+     jitRequest(words, RoCmd_MapJitCode, 0x56789000, 0x12345800, 0x2000);
+     roDispatch(sessions, 2, 0, words);

@@ -1,0 +1,41 @@
+{
+  "upstream": "1ac9b6cf37b90f2d5783dd7ef389bebbe1c68877",
+  "copied_files": 2145,
+  "modules": [
+    "crypt32",
+    "mmdevapi",
+    "ntdll",
+    "opengl32",
+    "secur32",
+    "win32u",
+    "winebox64",
+    "winebox64ec",
+    "winedmo",
+    "winegstreamer",
+    "winevulkan",
+    "wmadmod",
+    "ws2_32",
+    "xinput1_3"
+  ],
+  "enabled": [
+    "production Wine VM/loader/process/threads",
+    "AMD64",
+    "FEX Unix ABI",
+    "Box64 interpreter",
+    "Wine Vulkan/OunceVK",
+    "upstream audio/input/launcher"
+  ],
+  "not_validated": [
+    "compilation",
+    "Wine memory mappings on Switch 2",
+    "FEX concurrent publication",
+    "actual x86/x64 execution",
+    "DXVK rendering"
+  ],
+  "unsupported": [
+    "forwarder/boot installation",
+    "NVK cross-process shared GPU memory",
+    "Box64 dynarec",
+    "upstream self-updates"
+  ]
+}

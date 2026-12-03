@@ -1,0 +1,46 @@
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -658,19 +658,43 @@
+   FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_BEGIN);
+ #endif
+ 
++#ifdef FEX_HORIZON
++  // This is x86 data consumed by FEX, never native ARM64 instructions.
++  // Write it before registering the immutable guest-code interval.
++  X64ReturnInstr = ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE,
++                                  MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
++#else
+   X64ReturnInstr = ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT | MEM_TOP_DOWN, PAGE_EXECUTE_READWRITE);
++#endif
+ #ifdef FEX_HORIZON
+   FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_END, reinterpret_cast<uintptr_t>(X64ReturnInstr));
++  if (!X64ReturnInstr) return STATUS_NO_MEMORY;
++  *reinterpret_cast<uint8_t*>(X64ReturnInstr) = 0xc3;
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_WRITTEN);
+ #endif
+   InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(X64ReturnInstr), FEXCore::Utils::FEX_PAGE_SIZE,
+                                                           PAGE_EXECUTE_READ);
+ #ifdef FEX_HORIZON
+   FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_PROTECTED);
+ #endif
++#ifndef FEX_HORIZON
+   *reinterpret_cast<uint8_t*>(X64ReturnInstr) = 0xc3;
++#endif
+ 
+   const uintptr_t KiUserExceptionDispatcherFFS = reinterpret_cast<uintptr_t>(GetProcAddress(NtDll, "KiUserExceptionDispatcher"));
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_DISPATCH_EXPORT, KiUserExceptionDispatcherFFS);
++  if (!NtDllRedirectionLUT || KiUserExceptionDispatcherFFS < NtDllBase ||
++      KiUserExceptionDispatcherFFS - NtDllBase >= NtDllRedirectionLUTSize ||
++      !NtDllRedirectionLUT[KiUserExceptionDispatcherFFS - NtDllBase]) {
++    FEXCore::Allocator::HorizonTrace(NX2_TRACE_DISPATCH_INVALID, NtDllRedirectionLUTSize);
++    return STATUS_DLL_INIT_FAILED;
++  }
++#endif
+   Exception::KiUserExceptionDispatcher = NtDllRedirectionLUT[KiUserExceptionDispatcherFFS - NtDllBase] + NtDllBase;
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_DISPATCH_RESOLVED, Exception::KiUserExceptionDispatcher);
++#endif
+ 
+   FEX_CONFIG_OPT(ProfileStats, PROFILESTATS);
+   FEX_CONFIG_OPT(StartupSleep, STARTUPSLEEP);

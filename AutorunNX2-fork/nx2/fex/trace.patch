@@ -1,0 +1,190 @@
+--- a/FEXCore/include/FEXCore/Utils/Horizon.h
++++ b/FEXCore/include/FEXCore/Utils/Horizon.h
+@@ -2,10 +2,12 @@
+ #pragma once
+ #include <cstddef>
+ #include <cstdint>
++#include "nx2_trace.h"
+ 
+ namespace FEXCore::Allocator {
+ bool HorizonInitialize();
+ bool HorizonAttachThread();
++void HorizonTrace(uint64_t Stage, uint64_t Value = 0);
+ void* HorizonAllocateJit(size_t Size);
+ bool HorizonFreeJit(void* Pointer);
+ void* HorizonWritableAddress(const void* Pointer);
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -364,9 +364,15 @@
+ 
+   // Initialize the CPU core signal handlers & DispatcherConfig
+   Dispatcher = FEXCore::CPU::Dispatcher::Create(this);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_CORE_DISPATCHER);
++#endif
+ 
+   // Set up the SignalDelegator config since core is initialized.
+   SignalDelegation->SetConfig(Dispatcher->MakeSignalDelegatorConfig());
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_CORE_CONFIG);
++#endif
+ 
+ #if defined(_WIN32) && !defined(ARCHITECTURE_arm64ec)
+   // WOW64 always needs the interrupt fault check to be enabled.
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -41,7 +41,13 @@
+   , CTX {ctx} {
+   EmitDispatcher();
+ 
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_NAME_BEGIN);
++#endif
+   FEXCore::Allocator::VirtualName("FEXMem_Misc", reinterpret_cast<void*>(GetBufferBase()), MAX_DISPATCHER_CODE_SIZE);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_DISPATCHER_END);
++#endif
+ }
+ 
+ Dispatcher::~Dispatcher() {
+@@ -609,6 +615,9 @@
+   Start = reinterpret_cast<uint64_t>(DispatchPtr);
+   End = GetCursorAddress<uint64_t>();
+   ClearICache(reinterpret_cast<void*>(DispatchPtr), End - reinterpret_cast<uint64_t>(DispatchPtr));
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_EMIT_END);
++#endif
+ 
+   if (CTX->Config.BlockJITNaming()) {
+     fextl::string Name = fextl::fmt::format("Dispatch_{}", FHU::Syscalls::gettid());
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -622,20 +622,51 @@
+   CTX->SetSignalDelegator(SignalDelegator.get());
+   CTX->SetSyscallHandler(SyscallHandler.get());
+   CTX->InitCore();
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_CORE_END);
++#endif
+   Exception::HandlerConfig.emplace(*CTX);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_HANDLER_END);
++#endif
+   InvalidationTracker.emplace(*CTX, Threads);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_INVALIDATION_END);
++#endif
+   ImageTracker.emplace(*CTX, false);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_IMAGE_END);
++#endif
+ 
+   auto MainModule = reinterpret_cast<__TEB*>(NtCurrentTeb())->Peb->ImageBaseAddress;
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_MAIN_BEGIN, reinterpret_cast<uintptr_t>(MainModule));
++#endif
+   HandleImageMap(reinterpret_cast<uint64_t>(MainModule), true);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_MAIN_END);
++#endif
+ 
+   HandleImageMap(NtDllBase);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_NTDLL_END);
++#endif
+ 
+   CPUFeatures.emplace(*CTX);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_FEATURES_END);
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_BEGIN);
++#endif
+ 
+   X64ReturnInstr = ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT | MEM_TOP_DOWN, PAGE_EXECUTE_READWRITE);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_END, reinterpret_cast<uintptr_t>(X64ReturnInstr));
++#endif
+   InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(X64ReturnInstr), FEXCore::Utils::FEX_PAGE_SIZE,
+                                                           PAGE_EXECUTE_READ);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_RETURN_PROTECTED);
++#endif
+   *reinterpret_cast<uint8_t*>(X64ReturnInstr) = 0xc3;
+ 
+   const uintptr_t KiUserExceptionDispatcherFFS = reinterpret_cast<uintptr_t>(GetProcAddress(NtDll, "KiUserExceptionDispatcher"));
+@@ -654,6 +685,9 @@
+     std::this_thread::sleep_for(std::chrono::seconds(StartupSleep()));
+   }
+ 
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_PROCESS_END);
++#endif
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -960,7 +994,9 @@
+ 
+ NTSTATUS ThreadInit() {
+ #ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_THREAD_BEGIN);
+   if (!FEXCore::Allocator::HorizonAttachThread()) return STATUS_NO_MEMORY;
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_THREAD_ATTACHED);
+ #endif
+   std::scoped_lock Lock(ThreadCreationMutex);
+   FEX::Windows::InitCRTThread();
+@@ -973,6 +1009,9 @@
+   CPUArea.EmulatorStackBase() = EmulatorStack + EmulatorStackSize;
+ 
+   auto* Thread = CTX->CreateThread();
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_THREAD_CREATED, reinterpret_cast<uintptr_t>(Thread));
++#endif
+ 
+   // Default segment setup.
+   auto Frame = Thread->CurrentFrame;
+@@ -1027,6 +1066,9 @@
+ 
+   CPUArea.ThreadState() = Thread;
+   CPUArea.Area->SuspendDoorbell = reinterpret_cast<ULONG*>(&Thread->CurrentFrame->SuspendDoorbell);
++#ifdef FEX_HORIZON
++  FEXCore::Allocator::HorizonTrace(NX2_TRACE_THREAD_END);
++#endif
+   return STATUS_SUCCESS;
+ }
+ 
+--- a/Source/Windows/Common/Horizon.cpp
++++ b/Source/Windows/Common/Horizon.cpp
+@@ -11,6 +11,7 @@
+ namespace {
+ WineNX::FEX::JitRegistry Mappings;
+ std::mutex MappingLock;
++bool TraceAvailable;
+ 
+ NTSTATUS Call(unsigned Function, void* Args) {
+   return FEX::Windows::UnixLib::Call(static_cast<FEXUnixLibFunctions>(Function), Args);
+@@ -20,7 +21,17 @@
+ bool HorizonInitialize() {
+   if (!FEX::Windows::UnixLib::Available() && !FEX::Windows::UnixLib::Init(GetModuleHandleW(L"ntdll.dll"))) return false;
+   wine_nx_fex_query Args {WINE_NX_FEX_ABI_VERSION, sizeof(Args)};
+-  return Call(WINE_NX_FEX_QUERY, &Args) == 0;
++  if (Call(WINE_NX_FEX_QUERY, &Args)) return false;
++  // Never call the appended slot against an older runtime.
++  Args.version = NX2_FEX_TRACE_QUERY_VERSION;
++  TraceAvailable = Call(WINE_NX_FEX_QUERY, &Args) == 0;
++  return true;
++}
++
++void HorizonTrace(uint64_t Stage, uint64_t Value) {
++  if (!TraceAvailable) return;
++  nx2_fex_trace Args {Stage, Value};
++  Call(NX2_FEX_TRACE_CALL, &Args);
+ }
+ 
+ bool HorizonAttachThread() {
+@@ -64,6 +75,7 @@
+   }
+   wine_nx_fex_memory Args {Size, reinterpret_cast<uintptr_t>(Pointer), 0};
+   if (Call(WINE_NX_FEX_FLUSH, &Args)) ERROR_AND_DIE_FMT("Horizon JIT cache flush failed");
++  HorizonTrace(NX2_TRACE_PUBLISHED, reinterpret_cast<uintptr_t>(Pointer));
+ }
+ }
+ 
