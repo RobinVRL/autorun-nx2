@@ -111,7 +111,7 @@ u32 __nx_exception_ignoredebug = 1;
 #ifdef __SWITCH2__
 /* Distinguish the NX2 build with consistently compiled ntdll memory code
  * from earlier NROs whose runtime.c, but not ntdll objects, used __SWITCH2__. */
-#define WINE_NX_RUNTIME_BUILD "nx2-thread-entry-2713-dev"
+#define WINE_NX_RUNTIME_BUILD "nx2-loader-hash-2714-dev"
 #elif defined(WINE_NX_SWAP_POC)
 #define WINE_NX_RUNTIME_BUILD "nx-amd64-fex-2640"
 #elif defined(WINE_NX_FEX)

@@ -168,18 +168,33 @@ BOOLEAN WINAPI RtlEqualUnicodeString( const UNICODE_STRING *s1, const UNICODE_ST
                                       s2->Buffer, s2->Length / sizeof(WCHAR), insensitive );
 }
 
+/* Must produce exactly the value dlls/ntdll/locale.c computes in the PE
+ * ntdll. The native loader inserts every module's HashLinks node into
+ * hash_table[hash % 32], and wine_nx_bind_loader_indexes_v2 makes the PE
+ * ntdll search that same table with its own RtlHashUnicodeString. With a
+ * different algorithm, PE-side basename lookups probe the wrong bucket:
+ * LdrGetDllHandle(L"ntdll.dll") from libwow64fex's CRT init returned
+ * STATUS_DLL_NOT_FOUND, and WoW64 startup ended in STATUS_DLL_INIT_FAILED.
+ *
+ * Wine uses x65599 for both DEFAULT and X65599, upper-casing characters in
+ * case-insensitive mode. The native runtime has no NLS case tables, so only
+ * ASCII is folded; this equals the PE ntdll's result for every ASCII module
+ * name, both before and after its locale tables are loaded. */
 NTSTATUS WINAPI RtlHashUnicodeString( const UNICODE_STRING *string, BOOLEAN insensitive,
                                       ULONG algorithm, ULONG *hash )
 {
-    ULONG value = 5381;
+    ULONG value = 0;
     unsigned int i;
 
-    (void)algorithm;
+    if (!string || !hash) return STATUS_INVALID_PARAMETER;
+    if (algorithm != HASH_STRING_ALGORITHM_DEFAULT && algorithm != HASH_STRING_ALGORITHM_X65599)
+        return STATUS_INVALID_PARAMETER;
+
     for (i = 0; i < string->Length / sizeof(WCHAR); i++)
     {
         WCHAR ch = string->Buffer[i];
-        if (insensitive) ch = fold_wchar( ch );
-        value = ((value << 5) + value) + ch;
+        if (insensitive && ch >= 'a' && ch <= 'z') ch = ch - 'a' + 'A';
+        value = value * 65599 + ch;
     }
     *hash = value;
     return STATUS_SUCCESS;
