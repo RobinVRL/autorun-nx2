@@ -1,4 +1,31 @@
-# Autorun NX2 — verified status (2026-12-02)
+# Autorun NX2 — verified status (2026-12-03)
+
+**2714 PE32 WoW64 loader-hash fix (source; not yet run in Eglantine or on
+hardware).** The confirmed 2713 Eglantine PE32 failure (libwow64fex
+`InitCRTProcess` → `HorizonInitialize` → `GetModuleHandleW(L"ntdll.dll")`
+→ PE `LdrGetDllHandle` = `STATUS_DLL_NOT_FOUND`, then exit `0xc0000142`)
+has a source-proven cause. `wine_nx_bind_loader_indexes_v2` makes the PE
+ntdll search the native loader's `hash_table`, but the two sides bucketed
+names with different `RtlHashUnicodeString` algorithms: the native shim in
+`horizon-wine/source/ntdll_pe_compat.c` used djb2 (seed 5381, ×33), and the
+PE ntdll uses Wine's x65599 with upper-case folding. The native loader
+inserted `ntdll.dll` into bucket 13, and the PE lookup probed bucket 20.
+`LoadLibrary`-style loads survived because they fall back to the full-path
+`InLoadOrderModuleList` walk; `LdrGetDllHandle` passes `find_loaded=TRUE` and
+stops after the basename miss. The shim now computes Wine's x65599 value
+with ASCII upper-casing, which matches the PE ntdll before and after
+`locale_init` for ASCII names. The same fix is applied to
+`AutorunNX2-fork/nx2/production-v2-source`. The new
+`horizon-wine/tests/check_loader_hash_parity.py` compiles both unmodified
+production function bodies. It passes with the fix and reproduces the
+13/20 bucket split on the 2713 shim. `check_loader_indexes.py` replaces the
+hash with its own x65599 stand-in, so it could not detect this mismatch.
+Build marker: `nx2-loader-hash-2714-dev`. Only the NRO changes. The pinned
+ARM64X `system32/ntdll.dll` is unchanged. Next: rebuild the NRO and rerun
+the Eglantine PE32 test (2048 MiB) and the PE64 test (1664 MiB, as a
+regression check, because the PE side can now find natively loaded modules
+by basename). Hardware still needs a 2714 run with a stopped-thread capture
+for the PE32 `heap-call-enter` and PE64 ARM64EC handoff stalls.
 
 **2709 Switch 2 hardware result.** The returned NRO and ARM64X DLL match
 the packaged 2709 SHA-256 hashes, and both verbose logs identify
